@@ -1,6 +1,6 @@
 import tkinter as tk
 from tkinter import ttk
-
+from decimal import Decimal, ROUND_HALF_UP
 
 class ProductsFrame(tk.Frame):
     def __init__(self, parent, db_getter, show_home_callback):
@@ -27,7 +27,7 @@ class ProductsFrame(tk.Frame):
         # ---------- TITLE ----------
         title = tk.Label(
             self,
-            text="Products",
+            text="Products / Inventory",
             font=("Calibri", 22, "bold")
         )
         title.pack(pady=10)
@@ -36,7 +36,9 @@ class ProductsFrame(tk.Frame):
         table_frame = tk.Frame(self)
         table_frame.pack(padx=25, pady=10, fill="x")
 
-        columns = ("brand", "size", "type", "unit_cost")
+        # Show aggregated inventory: brand, size, type, quantity (pieces),
+        # weighted unit cost (per piece), and total cost value
+        columns = ("brand", "size", "type", "quantity", "unit_cost", "total_cost")
 
         self.tree = ttk.Treeview(
             table_frame,
@@ -49,13 +51,17 @@ class ProductsFrame(tk.Frame):
         self.tree.heading("brand", text="Brand", anchor="center")
         self.tree.heading("size", text="Size", anchor="center")
         self.tree.heading("type", text="Type", anchor="center")
-        self.tree.heading("unit_cost", text="Unit Cost", anchor="center")
+        self.tree.heading("quantity", text="Quantity (pcs)", anchor="center")
+        self.tree.heading("unit_cost", text="Unit Cost (PHP)", anchor="center")
+        self.tree.heading("total_cost", text="Total Cost (PHP)", anchor="center")
 
         # Columns (alignment rules applied)
         self.tree.column("brand", width=220, anchor="w")
         self.tree.column("size", width=90, anchor="w")
         self.tree.column("type", width=180, anchor="w")
+        self.tree.column("quantity", width=120, anchor="e")
         self.tree.column("unit_cost", width=120, anchor="e")
+        self.tree.column("total_cost", width=140, anchor="e")
 
         # Scrollbar
         scrollbar = ttk.Scrollbar(
@@ -84,9 +90,17 @@ class ProductsFrame(tk.Frame):
         btn_frame = tk.Frame(self)
         btn_frame.pack(pady=15)
 
-        tk.Button(btn_frame, text="Add New", width=12).grid(row=0, column=0, padx=6)
-        tk.Button(btn_frame, text="Edit", width=12).grid(row=0, column=1, padx=6)
-        tk.Button(btn_frame, text="Delete", width=12).grid(row=0, column=2, padx=6)
+        tk.Button(btn_frame, text="Refresh", width=12, command=self.load_products).grid(row=0, column=0, padx=6)
+        tk.Button(btn_frame, text="Add New", width=12).grid(row=0, column=1, padx=6)
+        tk.Button(btn_frame, text="Edit", width=12).grid(row=0, column=2, padx=6)
+        tk.Button(btn_frame, text="Delete", width=12).grid(row=0, column=3, padx=6)
+
+    def _fmt_money(self, val):
+        try:
+            d = Decimal(val).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            return f"{d:,.2f}"
+        except Exception:
+            return "0.00"
 
     def load_products(self):
         # Clear table
@@ -97,22 +111,40 @@ class ProductsFrame(tk.Frame):
         if not conn:
             return
 
-        cur = conn.cursor()
+        cur = conn.cursor(dictionary=True)
+        # Aggregate batches into inventory rows (brand / size / type)
         cur.execute("""
             SELECT 
                 b.brand_name,
                 s.size_name,
                 t.type_name,
-                p.unit_cost
+                SUM(p.pieces_per_bundle) AS total_pieces,
+                SUM(p.unit_cost * p.pieces_per_bundle) AS total_cost,
+                (SUM(p.unit_cost * p.pieces_per_bundle) / SUM(p.pieces_per_bundle)) AS weighted_unit_cost
             FROM products p
             JOIN brand b ON p.brand_id = b.brand_id
             JOIN size s ON p.size_id = s.size_id
             JOIN diaper_type t ON p.type_id = t.type_id
-            ORDER BY b.brand_name, s.size_name
+            WHERE p.is_active = 1
+            GROUP BY b.brand_name, s.size_name, t.type_name
+            ORDER BY b.brand_name, s.size_name, t.type_name
         """)
+        rows = cur.fetchall()
 
-        for row in cur.fetchall():
-            self.tree.insert("", "end", values=row)
+        for r in rows:
+            total_pieces = int(r["total_pieces"] or 0)
+            weighted_unit = float(r["weighted_unit_cost"] or 0)
+            total_cost = float(r["total_cost"] or 0)
+
+            self.tree.insert("", tk.END, values=(
+                r["brand_name"],
+                r["size_name"],
+                r["type_name"],
+                f"{total_pieces:,}",
+                self._fmt_money(weighted_unit),
+                self._fmt_money(total_cost),
+            ))
 
         cur.close()
         conn.close()
+
